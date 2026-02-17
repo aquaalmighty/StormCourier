@@ -79,7 +79,7 @@ static void ApplyPhaseSettings(void)
             storm.rain_intensity   = 0.0f;
             storm.fog_density      = 0.0f;
             storm.debris_spawn_rate = 0.0f;
-            SetWindBaseStrength(RandRange(5.0f, 15.0f));
+            SetWindBaseStrength(0.0f);
             break;
 
         case STORM_LIGHT:
@@ -87,7 +87,7 @@ static void ApplyPhaseSettings(void)
             storm.rain_intensity   = 0.3f;
             storm.fog_density      = 0.15f;
             storm.debris_spawn_rate = 0.0f;
-            SetWindBaseStrength(RandRange(15.0f, 25.0f));
+            SetWindBaseStrength(0.0f);
             break;
 
         case STORM_HEAVY:
@@ -95,8 +95,8 @@ static void ApplyPhaseSettings(void)
             storm.rain_intensity   = 0.6f;
             storm.fog_density      = 0.35f;
             storm.debris_spawn_rate = 0.3f;  /* ~1 every 3 seconds */
-            SetWindBaseStrength(RandRange(30.0f, 50.0f));
-            SetGustParams(1.6f, 2.0f, 4.0f);
+            SetWindBaseStrength(0.0f);
+            SetGustParams(1.0f, 0.0f, 99999.0f);
             break;
 
         case STORM_SEVERE:
@@ -104,8 +104,8 @@ static void ApplyPhaseSettings(void)
             storm.rain_intensity   = 0.85f;
             storm.fog_density      = 0.6f;
             storm.debris_spawn_rate = 0.8f;  /* ~1 every 1.25 seconds */
-            SetWindBaseStrength(RandRange(50.0f, 75.0f));
-            SetGustParams(2.0f, 2.5f, 3.0f);
+            SetWindBaseStrength(0.0f);
+            SetGustParams(1.0f, 0.0f, 99999.0f);
             break;
 
         case STORM_CATASTROPHIC:
@@ -113,9 +113,8 @@ static void ApplyPhaseSettings(void)
             storm.rain_intensity   = 1.0f;
             storm.fog_density      = 0.9f;
             storm.debris_spawn_rate = 1.5f;  /* ~1.5 per second */
-            SetWindBaseStrength(fminf(RandRange(75.0f, 100.0f),
-                                       max_wind_strength));
-            SetGustParams(2.5f, 3.0f, 2.0f);
+            SetWindBaseStrength(0.0f);
+            SetGustParams(1.0f, 0.0f, 99999.0f);
             break;
     }
 
@@ -192,15 +191,7 @@ void UpdateStorm(float dt)
          * separate check here: */
     }
 
-    /*-----------------------------------------------------------------------
-     * Continuously nudge wind base strength within the phase's range so
-     * the wind does not feel static.
-     *-----------------------------------------------------------------------*/
-    {
-        float nudge = sinf(storm.phase_timer * 0.3f) * 3.0f;
-        float base  = GetWindStrength();
-        SetWindBaseStrength(base + nudge * dt);
-    }
+    /* Wind nudge disabled for player comfort */
 
     /*-----------------------------------------------------------------------
      * Update debris spawn rate (used externally by hazard system)
@@ -208,6 +199,21 @@ void UpdateStorm(float dt)
      *-----------------------------------------------------------------------*/
     storm.debris_spawn_rate += sinf(storm.phase_timer * 0.5f) * 0.01f * dt;
     if (storm.debris_spawn_rate < 0.0f) storm.debris_spawn_rate = 0.0f;
+    
+    /*-----------------------------------------------------------------------
+     * Update closing storm radius
+     *-----------------------------------------------------------------------*/
+    if (storm.closing_storm_active) {
+        storm.closing_storm_timer += dt;
+        
+        /* Calculate progress (0 to 1) */
+        float progress = storm.closing_storm_timer / storm.closing_storm_duration;
+        if (progress > 1.0f) progress = 1.0f;
+        
+        /* Shrink radius from max to min */
+        storm.closing_storm_radius = storm.closing_storm_max_radius - 
+            (storm.closing_storm_max_radius - storm.closing_storm_min_radius) * progress;
+    }
 }
 
 /*---------------------------------------------------------------------------
@@ -292,4 +298,42 @@ void SetStormDifficulty(int level)
 
     /* Max wind strength: level 1 = 60, level 5 = 100 */
     max_wind_strength = 60.0f + (float)(level - 1) * 10.0f;
+}
+
+/*---------------------------------------------------------------------------
+ * Closing Storm Functions
+ *---------------------------------------------------------------------------*/
+
+void ActivateClosingStorm(Vector3 center, float max_radius, float min_radius, float duration)
+{
+    storm.closing_storm_active = true;
+    storm.closing_storm_center = center;
+    storm.closing_storm_max_radius = max_radius;
+    storm.closing_storm_min_radius = min_radius;
+    storm.closing_storm_radius = max_radius;
+    storm.closing_storm_duration = duration;
+    storm.closing_storm_timer = 0.0f;
+}
+
+void DeactivateClosingStorm(void)
+{
+    storm.closing_storm_active = false;
+}
+
+float GetClosingStormRadius(void)
+{
+    return storm.closing_storm_radius;
+}
+
+bool IsOutsideClosingStorm(Vector3 position)
+{
+    if (!storm.closing_storm_active) return false;
+    
+    float dist = Vector3Distance(position, storm.closing_storm_center);
+    return dist > storm.closing_storm_radius;
+}
+
+bool IsClosingStormActive(void)
+{
+    return storm.closing_storm_active;
 }

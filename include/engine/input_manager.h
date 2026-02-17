@@ -26,6 +26,7 @@ typedef struct InputState {
     bool    anchor_retract;             /* Retract / release anchor            */
     bool    interact;                   /* Pick up / deliver package            */
     bool    pause;                      /* Toggle pause menu                   */
+    bool    quit;                       /* Quit the game (ESC key)             */
 
     /* Held state -- true while the key/button is held down */
     bool    sprint_held;

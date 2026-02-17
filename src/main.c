@@ -17,6 +17,7 @@
 #include "game/systems/wind_system.h"
 #include "game/systems/storm_system.h"
 #include "game/systems/anchor_system.h"
+/* Vehicle system temporarily disabled - #include "game/systems/vehicle_system.h" */
 #include "game/systems/package_system.h"
 #include "game/systems/stamina_system.h"
 #include "game/systems/hazard_system.h"
@@ -32,6 +33,9 @@
 #include "raymath.h"
 #include <string.h>
 #include <math.h>
+
+/* Global map pointer needed by player.c and anchor_system.c */
+GameMap *g_current_map = NULL;
 
 /*---------------------------------------------------------------------------
  * Menu-action codes returned by GetMenuAction() (matches menu.h contract)
@@ -49,7 +53,7 @@
  * Delivery proximity threshold
  *---------------------------------------------------------------------------*/
 
-#define DELIVERY_RADIUS 3.0f
+#define DELIVERY_RADIUS 8.0f
 
 /*---------------------------------------------------------------------------
  * Screen dimensions
@@ -77,6 +81,7 @@ typedef struct GameContext {
     MissionState      *missions;
     ProgressionState  *progression;
     GameState         *game_state;
+    int               *pause_counter;  /* Pointer to pause debounce counter */
 } GameContext;
 
 /*---------------------------------------------------------------------------
@@ -88,7 +93,7 @@ static void UpdatePlayState(GameContext *ctx, float dt);
 static void DrawPlayState(GameContext *ctx);
 static void DrawGameWorld(Renderer *renderer, Camera3D camera,
                           Player *player, GameMap *map, Package *pkg,
-                          WeatherState *weather);
+                          WeatherState *weather, MissionState *missions);
 
 /*---------------------------------------------------------------------------
  * Game entry point
@@ -117,9 +122,11 @@ static int GameMain(void)
     InitHazards();
     InitWeather();
     InitMap();
+    /* InitVehicles(); - vehicle system disabled */
 
     MissionState     missions;
     InitMissions(&missions);
+    GenerateMissions(&missions, 0);
 
     ProgressionState progression;
     InitProgression(&progression);
@@ -159,6 +166,13 @@ static int GameMain(void)
         .progression = &progression,
         .game_state  = &game_state,
     };
+    
+    /* Frame counter for debouncing pause key */
+    int pause_frame_counter = 0;
+    
+    /* Timeout counter - exit if game becomes unresponsive */
+    float unresponsive_timer = 0.0f;
+    int frame_count_check = 0;
 
     /* ------ Main loop ------------------------------------------------- */
     while (!WindowShouldClose() && !engine.should_close) {
@@ -189,10 +203,19 @@ static int GameMain(void)
 
         /* ============================================================= */
         case GAME_STATE_PLAYING: {
-            /* Handle pause toggle */
+            /* ESC immediately quits to main menu */
+            if (input.quit) {
+                game_state = GAME_STATE_MENU;
+                EnableCursor();
+                SetMenuScreen(&menu, MENU_MAIN);
+                break;
+            }
+            
+            /* P toggles pause menu */
             if (input.pause) {
                 game_state = GAME_STATE_PAUSED;
                 SetMenuScreen(&menu, MENU_PAUSE);
+                EnableCursor();
                 break;
             }
 
@@ -239,15 +262,27 @@ static int GameMain(void)
 
         /* ============================================================= */
         case GAME_STATE_PAUSED: {
+            /* Allow P to resume from pause */
+            if (input.pause) {
+                game_state = GAME_STATE_PLAYING;
+                DisableCursor();
+                break;
+            }
+            
             UpdateMenu(&menu, &input);
             int action = GetMenuAction(&menu);
             HandleMenuAction(action, &ctx);
 
-            /* Draw the game world dimmed, then the pause overlay */
-            DrawPlayState(&ctx);
+            /* Draw the game world dimmed, then the pause overlay in one pass */
+            RendererBeginGameRender(&renderer);
+            BeginMode3D(engine.camera);
+                DrawGameWorld(&renderer, engine.camera, &player, &map, &pkg, &weather, &missions);
+            EndMode3D();
+            RendererEndGameRender(&renderer);
 
-            /* Overlay dim + pause menu (separate BeginDrawing pass) */
             BeginDrawing();
+                RendererDrawPostProcess(&renderer);
+                DrawHud(&hud);
                 DrawRectangle(0, 0, engine.screen_width,
                               engine.screen_height,
                               (Color){0, 0, 0, 150});
@@ -346,9 +381,19 @@ static void HandleMenuAction(int action, GameContext *ctx)
     case ACTION_START_MISSION: {
         int mid = GetSelectedMission(ctx->menu);
         LoadMap(ctx->map, mid);
+        g_current_map = ctx->map;
         StartMission(ctx->missions, mid);
         *ctx->player = InitPlayer();
         ctx->player->position = ctx->map->spawn_point;
+
+        /* Reset pause debounce when starting mission */
+        /* This is set in the main loop via context */
+        
+        /* Sync mission delivery point to map's delivery points */
+        Mission *mission = (Mission *)GetCurrentMission(ctx->missions);
+        if (mission && ctx->map->delivery_count > 0) {
+            mission->delivery_point = ctx->map->delivery_points[0];
+        }
 
         /* Determine package type from mission */
         const Mission *m = GetCurrentMission(ctx->missions);
@@ -369,19 +414,37 @@ static void HandleMenuAction(int action, GameContext *ctx)
 
         InitHud(ctx->hud);
         SetStormDifficulty(m ? m->storm_level : 1);
+        
+        /* Activate closing storm for timed missions */
+        if (m && m->time_limit > 0.0f) {
+            /* Storm closes around delivery point, starts large and shrinks */
+            ActivateClosingStorm(m->delivery_point, 150.0f, 15.0f, m->time_limit);
+        } else {
+            DeactivateClosingStorm();
+        }
+        
+        DisableCursor();
         *ctx->game_state = GAME_STATE_PLAYING;
     } break;
 
     case ACTION_RESUME:
+        DisableCursor();
         *ctx->game_state = GAME_STATE_PLAYING;
         break;
 
     case ACTION_RESTART: {
         int mid = GetSelectedMission(ctx->menu);
         LoadMap(ctx->map, mid);
+        g_current_map = ctx->map;
         StartMission(ctx->missions, mid);
         *ctx->player = InitPlayer();
         ctx->player->position = ctx->map->spawn_point;
+
+        /* Sync mission delivery point to map's delivery points */
+        Mission *mission = (Mission *)GetCurrentMission(ctx->missions);
+        if (mission && ctx->map->delivery_count > 0) {
+            mission->delivery_point = ctx->map->delivery_points[0];
+        }
 
         const Mission *m = GetCurrentMission(ctx->missions);
         PackageType pt = m ? m->package_type : PACKAGE_STANDARD;
@@ -398,15 +461,26 @@ static void HandleMenuAction(int action, GameContext *ctx)
 
         InitHud(ctx->hud);
         SetStormDifficulty(m ? m->storm_level : 1);
+        
+        /* Activate closing storm for timed missions */
+        if (m && m->time_limit > 0.0f) {
+            ActivateClosingStorm(m->delivery_point, 150.0f, 15.0f, m->time_limit);
+        } else {
+            DeactivateClosingStorm();
+        }
+        
+        DisableCursor();
         *ctx->game_state = GAME_STATE_PLAYING;
     } break;
 
     case ACTION_UPGRADE_SHOP:
+        EnableCursor();
         SetMenuScreen(ctx->menu, MENU_UPGRADE_SHOP);
         *ctx->game_state = GAME_STATE_UPGRADE_SHOP;
         break;
 
     case ACTION_MAIN_MENU:
+        EnableCursor();
         GenerateMissions(ctx->missions, ctx->progression->reputation);
         SetMenuScreen(ctx->menu, MENU_MAIN);
         *ctx->game_state = GAME_STATE_MENU;
@@ -474,6 +548,7 @@ static void UpdatePlayState(GameContext *ctx, float dt)
     if (input->interact) {
         if (!pkg->secured) {
             SecurePackage(pkg);
+            ShowNotification(hud, "Package secured!", 2.0f);
         } else {
             /* Check delivery proximity */
             const Mission *m = GetCurrentMission(missions);
@@ -482,7 +557,19 @@ static void UpdatePlayState(GameContext *ctx, float dt)
                                              m->delivery_point);
                 if (dist <= DELIVERY_RADIUS) {
                     CompleteMission(missions);
+                    ShowNotification(hud, "Delivery complete!", 3.0f);
                 }
+            }
+        }
+    }
+    
+    /* Show hint when near delivery point */
+    if (pkg->secured && !missions->current_mission->completed) {
+        const Mission *m = GetCurrentMission(missions);
+        if (m) {
+            float dist = Vector3Distance(player->position, m->delivery_point);
+            if (dist <= DELIVERY_RADIUS * 1.5f) {
+                ShowNotification(hud, "Press E to deliver", 0.1f);
             }
         }
     }
@@ -507,6 +594,16 @@ static void UpdatePlayState(GameContext *ctx, float dt)
 
     /* Package simulation */
     UpdatePackage(pkg, dt, wind, player->position);
+    
+    /* Check closing storm damage */
+    if (IsClosingStormActive()) {
+        if (IsOutsideClosingStorm(player->position)) {
+            /* Player is outside the safe zone - take damage */
+            DrainStability(5.0f * dt);  /* 5 stability per second outside */
+            DamagePackage(pkg, 2.0f * dt);  /* 2% package damage per second */
+            ShowNotification(hud, "OUTSIDE STORM ZONE!", 0.1f);
+        }
+    }
 
     /* Mission timer tracking */
     missions->mission_timer += dt;
@@ -533,6 +630,10 @@ static void UpdatePlayState(GameContext *ctx, float dt)
         AudioPlaySfx(audio, audio->package_damage);
     }
 
+    /* Vehicles - disabled for now */
+    /* UpdateVehicles(dt); */
+    /* if (CheckVehicleCollision(GetPlayerBoundingBox(player))) { ... } */
+
     /* Camera */
     CameraUpdate(cam_state, player->position, wind,
                  input->look_direction, dt, &engine->camera);
@@ -550,14 +651,38 @@ static void UpdatePlayState(GameContext *ctx, float dt)
     hud->compass_angle             = cam_state->yaw;
 
     if (m) {
+        hud->mission_active = true;
         hud->distance_to_target = Vector3Distance(player->position,
                                                    m->delivery_point);
         hud->timer_seconds = (m->time_limit > 0.0f)
             ? (m->time_limit - missions->mission_timer)
             : 0.0f;
+        
+        /* Set mission objective text */
+        const char *type_names[] = {
+            "Standard Delivery",
+            "Medical Emergency",
+            "Fragile Artwork",
+            "Hazmat Cargo",
+            "Oversized Load",
+            "Rescue Mission"
+        };
+        if (m->type >= 0 && m->type <= 5) {
+            snprintf(hud->mission_objective, sizeof(hud->mission_objective), 
+                "%s", type_names[m->type]);
+        }
+        
+        /* Calculate progress - based on distance to target */
+        float start_dist = 200.0f; /* Assume max distance */
+        float progress = 1.0f - (hud->distance_to_target / start_dist);
+        if (progress < 0.0f) progress = 0.0f;
+        if (progress > 1.0f) progress = 1.0f;
+        hud->mission_progress = progress;
     } else {
+        hud->mission_active = false;
         hud->distance_to_target = 0.0f;
         hud->timer_seconds      = 0.0f;
+        hud->mission_progress = 0.0f;
     }
 
     UpdateHud(hud, dt);
@@ -577,7 +702,7 @@ static void DrawPlayState(GameContext *ctx)
     BeginMode3D(engine->camera);
         RendererDrawSkybox(renderer, engine->camera);
         DrawGameWorld(renderer, engine->camera, ctx->player, ctx->map,
-                      ctx->pkg, ctx->weather);
+                      ctx->pkg, ctx->weather, ctx->missions);
     EndMode3D();
 
     RendererEndGameRender(renderer);
@@ -600,16 +725,13 @@ static void DrawPlayState(GameContext *ctx)
 
 static void DrawGameWorld(Renderer *renderer, Camera3D camera,
                           Player *player, GameMap *map, Package *pkg,
-                          WeatherState *weather)
+                          WeatherState *weather, MissionState *missions)
 {
     (void)renderer;
     (void)camera;
     (void)weather;
 
-    /* Ground plane */
-    DrawPlane((Vector3){0.0f, 0.0f, 0.0f},
-              (Vector2){200.0f, 200.0f},
-              (Color){45, 50, 55, 255});
+    /* Ground plane - now handled by renderer to avoid duplicate */
 
     /* Draw buildings as boxes */
     for (int i = 0; i < map->building_count; i++) {
@@ -654,12 +776,51 @@ static void DrawGameWorld(Renderer *renderer, Camera3D camera,
                    map->ziplines[i].end, YELLOW);
     }
 
-    /* Draw delivery points as glowing markers */
+    /* Draw delivery points as glowing markers - MORE VISIBLE */
     for (int i = 0; i < map->delivery_count; i++) {
         Vector3 dp = map->delivery_points[i];
-        DrawCylinder(dp, 1.0f, 1.0f, 0.2f, 16, (Color){0, 200, 80, 180});
-        DrawCylinderWires(dp, 1.2f, 1.2f, 3.0f, 16, GREEN);
+        /* Large glowing cylinder */
+        DrawCylinder(dp, 4.0f, 4.0f, 0.5f, 16, (Color){0, 255, 100, 120});
+        /* Inner bright core */
+        DrawCylinder(dp, 2.0f, 2.0f, 0.3f, 16, (Color){50, 255, 150, 200});
+        /* Vertical beam */
+        DrawCylinder((Vector3){dp.x, dp.y + 15.0f, dp.z}, 0.5f, 0.5f, 30.0f, 8, (Color){0, 255, 100, 80});
+        DrawCylinderWires(dp, 4.0f, 4.0f, 5.0f, 16, GREEN);
     }
+
+    /* Draw closing storm zone LAST (after everything else, just wireframe to avoid occlusion) */
+    if (IsClosingStormActive()) {
+        float radius = GetClosingStormRadius();
+        Vector3 storm_center = (Vector3){0, 0, 0};
+        
+        const Mission *m = GetCurrentMission(missions);
+        if (m) {
+            storm_center = m->delivery_point;
+        }
+        
+        /* Draw storm as wireframe torus (side walls only) - purple */
+        Color storm_edge = {180, 50, 255, 200};
+        
+        /* Draw horizontal rings at different heights to show the storm boundary */
+        for (float h = 0.0f; h <= 50.0f; h += 10.0f) {
+            DrawRing((Vector2){storm_center.x, storm_center.z}, 
+                    radius - 0.5f, radius + 0.5f, 0, 360, 32, 
+                    (Color){180, 50, 255, 100});
+        }
+        
+        /* Draw vertical lines at the boundary */
+        for (int angle = 0; angle < 360; angle += 30) {
+            float rad = angle * DEG2RAD;
+            float x = storm_center.x + sinf(rad) * radius;
+            float z = storm_center.z + cosf(rad) * radius;
+            DrawLine3D((Vector3){x, storm_center.y, z},
+                      (Vector3){x, storm_center.y + 50.0f, z},
+                      (Color){180, 50, 255, 150});
+        }
+    }
+
+    /* Draw vehicles - disabled */
+    /* DrawVehicles(); */
 
     /* Player capsule */
     Vector3 pp = player->position;
@@ -698,7 +859,12 @@ static void DrawGameWorld(Renderer *renderer, Camera3D camera,
  *---------------------------------------------------------------------------*/
 
 #ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOGDI
+#define NOUSER
 #include <windows.h>
+#undef NOGDI
+#undef NOUSER
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                    LPSTR lpCmdLine, int nCmdShow)

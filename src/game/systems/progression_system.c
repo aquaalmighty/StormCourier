@@ -1,386 +1,200 @@
 /**
- * progression_system.c - Upgrade shop and player progression
- *
- * Tracks currency, courier rank, and purchased upgrades across three
- * categories: storm suit, anchor gear, and field tools.  Each category
- * has tiered levels with cumulative stat bonuses.
+ * progression_system.c - Upgrades and progression for Storm Courier
  */
 
 #include "game/systems/progression_system.h"
-
 #include <string.h>
 
 /*---------------------------------------------------------------------------
- * Constants
+ * Upgrade tier tables
  *---------------------------------------------------------------------------*/
 
-#define MAX_SUIT_LEVEL      4
-#define MAX_ANCHOR_LEVEL    4
-#define MAX_TOOLS           4
-#define MAX_UPGRADE_LEVEL   5       /* Levels 0 - 4 per generic slot       */
-
-/*---------------------------------------------------------------------------
- * Tool Types
- *---------------------------------------------------------------------------*/
-
-typedef enum ToolType {
-    TOOL_WIND_SHIELD,
-    TOOL_TEMP_COVER,
-    TOOL_WIND_METER,
-    TOOL_STORM_RADAR,
-    TOOL_COUNT
-} ToolType;
-
-/*---------------------------------------------------------------------------
- * Suit Upgrade Tier
- *---------------------------------------------------------------------------*/
-
-typedef struct SuitTier {
-    float   wind_res;
-    float   waterproof;
-    float   shock;
-    float   grip;
-    int     cost;
-} SuitTier;
-
-static const SuitTier suit_upgrades[5] = {
-    /* Level 0 */ { 0.0f, 0.0f, 0.0f,  0.0f,    0 },
-    /* Level 1 */ { 0.1f, 0.0f, 0.0f,  0.0f,  200 },
-    /* Level 2 */ { 0.2f, 0.1f, 0.0f,  0.0f,  400 },
-    /* Level 3 */ { 0.3f, 0.2f, 0.15f, 0.0f,  700 },
-    /* Level 4 */ { 0.4f, 0.3f, 0.25f, 0.2f, 1000 }
+static const SuitUpgrade suit_upgrades[5] = {
+    /* Level 0 - base */
+    { 0.0f,  0.0f,  0.0f,  0.0f,  0    },
+    /* Level 1 */
+    { 0.1f,  0.1f,  0.05f, 0.05f, 200  },
+    /* Level 2 */
+    { 0.2f,  0.2f,  0.1f,  0.1f,  400  },
+    /* Level 3 */
+    { 0.35f, 0.35f, 0.2f,  0.2f,  700  },
+    /* Level 4 */
+    { 0.5f,  0.5f,  0.3f,  0.35f, 1200 },
 };
 
-/*---------------------------------------------------------------------------
- * Anchor Upgrade Tier
- *---------------------------------------------------------------------------*/
-
-typedef struct AnchorTier {
-    float   deploy_speed;
-    float   tether_length;
-    int     extra_anchors;
-    float   retract_speed;
-    int     cost;
-} AnchorTier;
-
-static const AnchorTier anchor_upgrades[5] = {
-    /* Level 0 */ { 0.0f, 0.0f, 0, 0.0f,   0 },
-    /* Level 1 */ { 0.2f, 0.0f, 0, 0.0f, 150 },
-    /* Level 2 */ { 0.4f, 3.0f, 0, 0.0f, 350 },
-    /* Level 3 */ { 0.6f, 5.0f, 1, 0.0f, 600 },
-    /* Level 4 */ { 0.8f, 8.0f, 2, 5.0f, 900 }
+static const AnchorUpgrade anchor_upgrades[5] = {
+    /* Level 0 - base */
+    { 0.0f, 0.0f, 0.0f, 0.0f, 0    },
+    /* Level 1 */
+    { 0.2f, 2.0f, 0.0f, 0.2f, 250  },
+    /* Level 2 */
+    { 0.4f, 4.0f, 1.0f, 0.4f, 500  },
+    /* Level 3 */
+    { 0.6f, 6.0f, 1.0f, 0.6f, 800  },
+    /* Level 4 */
+    { 1.0f, 10.0f,2.0f, 1.0f, 1500 },
 };
 
-/*---------------------------------------------------------------------------
- * Tool Definition
- *---------------------------------------------------------------------------*/
-
-typedef struct ToolDef {
-    ToolType    type;
-    const char *name;
-    int         cost;
-} ToolDef;
-
-static const ToolDef tool_defs[TOOL_COUNT] = {
-    { TOOL_WIND_SHIELD, "Wind Shield",  300 },
-    { TOOL_TEMP_COVER,  "Temp Cover",   250 },
-    { TOOL_WIND_METER,  "Wind Meter",   150 },
-    { TOOL_STORM_RADAR, "Storm Radar",  500 }
+static const int tool_costs[PROGRESSION_TOOL_COUNT] = {
+    300,    /* TOOL_WIND_SHIELD  */
+    250,    /* TOOL_TEMP_COVER   */
+    150,    /* TOOL_WIND_METER   */
+    500,    /* TOOL_STORM_RADAR  */
 };
 
-/*---------------------------------------------------------------------------
- * Internal Progression State
- *---------------------------------------------------------------------------*/
-
-typedef struct InternalProgression {
-    ProgressionState    pub;            /* Public-facing state                */
-    int                 suit_level;     /* 0 - MAX_SUIT_LEVEL                */
-    int                 anchor_level;   /* 0 - MAX_ANCHOR_LEVEL              */
-    bool                tools_owned[TOOL_COUNT];
-} InternalProgression;
-
-static InternalProgression prog;
-
-/*---------------------------------------------------------------------------
- * Generic upgrade cost table per slot (maps UpgradeSlot to a flat
- * cost-per-level array).  This is queried by GetUpgradeCost().
- * Costs increase per level: 150, 300, 500, 750, 1000.
- *---------------------------------------------------------------------------*/
-
-static const int generic_costs[MAX_UPGRADE_LEVEL] = {
-    150, 300, 500, 750, 1000
+/* Movement upgrade tables - 10 tiers for speed and jump */
+static const MovementUpgrade speed_upgrades[11] = {
+    {0.0f, 0},      /* Level 0 - base */
+    {0.1f, 100},    /* Level 1 */
+    {0.2f, 150},    /* Level 2 */
+    {0.3f, 225},    /* Level 3 */
+    {0.4f, 340},    /* Level 4 */
+    {0.5f, 500},    /* Level 5 */
+    {0.6f, 700},    /* Level 6 */
+    {0.7f, 950},    /* Level 7 */
+    {0.8f, 1250},   /* Level 8 */
+    {0.9f, 1600},   /* Level 9 */
+    {1.0f, 2000},   /* Level 10 */
 };
 
-/*---------------------------------------------------------------------------
- * Helper: Can we afford a given cost?
- *---------------------------------------------------------------------------*/
-
-static bool CanAfford(int cost)
-{
-    return prog.pub.currency >= cost;
-}
+static const MovementUpgrade jump_upgrades[11] = {
+    {0.0f, 0},      /* Level 0 - base */
+    {0.1f, 100},    /* Level 1 */
+    {0.2f, 150},    /* Level 2 */
+    {0.3f, 225},    /* Level 3 */
+    {0.4f, 340},    /* Level 4 */
+    {0.5f, 500},    /* Level 5 */
+    {0.6f, 700},    /* Level 6 */
+    {0.7f, 950},    /* Level 7 */
+    {0.8f, 1250},   /* Level 8 */
+    {0.9f, 1600},   /* Level 9 */
+    {1.0f, 2000},   /* Level 10 */
+};
 
 /*---------------------------------------------------------------------------
  * Public API
  *---------------------------------------------------------------------------*/
 
-void InitProgression(void)
+void InitProgression(ProgressionState *state)
 {
-    memset(&prog, 0, sizeof(prog));
-    prog.pub.currency           = 100;  /* Starting currency (same as mission) */
-    prog.pub.missions_completed = 0;
-    prog.pub.courier_rank       = 1;
-    prog.suit_level             = 0;
-    prog.anchor_level           = 0;
-
-    for (int i = 0; i < UPGRADE_COUNT; i++)
-        prog.pub.upgrade_levels[i] = 0;
-
-    for (int i = 0; i < TOOL_COUNT; i++)
-        prog.tools_owned[i] = false;
+    memset(state, 0, sizeof(*state));
+    state->suit_level   = 0;
+    state->anchor_level = 0;
+    state->currency     = 100;
+    state->reputation   = 0;
 }
 
-/* -----------------------------------------------------------------------
- * Currency
- * -----------------------------------------------------------------------*/
-
-void AddCurrency(int amount)
+SuitUpgrade GetSuitUpgrade(int level)
 {
-    prog.pub.currency += amount;
+    if (level < 0) level = 0;
+    if (level > PROGRESSION_MAX_SUIT_LEVEL) level = PROGRESSION_MAX_SUIT_LEVEL;
+    return suit_upgrades[level];
 }
 
-int GetCurrency(void)
+AnchorUpgrade GetAnchorUpgrade(int level)
 {
-    return prog.pub.currency;
+    if (level < 0) level = 0;
+    if (level > PROGRESSION_MAX_ANCHOR_LEVEL) level = PROGRESSION_MAX_ANCHOR_LEVEL;
+    return anchor_upgrades[level];
 }
 
-/* -----------------------------------------------------------------------
- * Suit Upgrade
- * -----------------------------------------------------------------------*/
-
-static bool PurchaseSuitUpgrade(void)
+bool PurchaseSuitUpgrade(ProgressionState *state)
 {
-    if (prog.suit_level >= MAX_SUIT_LEVEL) return false;
-
-    int next = prog.suit_level + 1;
-    int cost = suit_upgrades[next].cost;
-
-    if (!CanAfford(cost)) return false;
-
-    prog.pub.currency -= cost;
-    prog.suit_level = next;
-
-    /* Mirror into the public slot array */
-    prog.pub.upgrade_levels[UPGRADE_WIND_RESISTANCE] = next;
-    prog.pub.upgrade_levels[UPGRADE_WATERPROOFING]   = next;
-    prog.pub.upgrade_levels[UPGRADE_SHOCK_ABSORPTION]= next;
-    prog.pub.upgrade_levels[UPGRADE_GRIP]            = next;
+    if (state->suit_level >= PROGRESSION_MAX_SUIT_LEVEL) return false;
+    int next_level = state->suit_level + 1;
+    int cost = suit_upgrades[next_level].cost;
+    if (state->currency < cost) return false;
+    state->currency -= cost;
+    state->suit_level = next_level;
     return true;
 }
 
-/* -----------------------------------------------------------------------
- * Anchor Upgrade
- * -----------------------------------------------------------------------*/
-
-static bool PurchaseAnchorUpgrade(void)
+bool PurchaseAnchorUpgrade(ProgressionState *state)
 {
-    if (prog.anchor_level >= MAX_ANCHOR_LEVEL) return false;
-
-    int next = prog.anchor_level + 1;
-    int cost = anchor_upgrades[next].cost;
-
-    if (!CanAfford(cost)) return false;
-
-    prog.pub.currency -= cost;
-    prog.anchor_level = next;
-
-    prog.pub.upgrade_levels[UPGRADE_ANCHOR_COUNT] = next;
+    if (state->anchor_level >= PROGRESSION_MAX_ANCHOR_LEVEL) return false;
+    int next_level = state->anchor_level + 1;
+    int cost = anchor_upgrades[next_level].cost;
+    if (state->currency < cost) return false;
+    state->currency -= cost;
+    state->anchor_level = next_level;
     return true;
 }
 
-/* -----------------------------------------------------------------------
- * Tool Purchase
- * -----------------------------------------------------------------------*/
-
-static bool PurchaseTool(ToolType tool)
+bool PurchaseTool(ProgressionState *state, ToolType tool)
 {
-    if (tool < 0 || tool >= TOOL_COUNT) return false;
-    if (prog.tools_owned[tool]) return false;
-
-    int cost = tool_defs[tool].cost;
-    if (!CanAfford(cost)) return false;
-
-    prog.pub.currency -= cost;
-    prog.tools_owned[tool] = true;
+    if (tool < 0 || tool >= PROGRESSION_TOOL_COUNT) return false;
+    if (state->tools_owned[tool]) return false;
+    int cost = tool_costs[tool];
+    if (state->currency < cost) return false;
+    state->currency -= cost;
+    state->tools_owned[tool] = true;
     return true;
 }
 
-/* -----------------------------------------------------------------------
- * PurchaseUpgrade - unified purchase entry point
- *
- * Maps UpgradeSlot to the correct internal purchase path.
- * Suit stats (WIND_RESISTANCE through GRIP) are tied to the suit tier.
- * ANCHOR_COUNT is tied to the anchor tier.
- * STAMINA uses the generic cost table.
- * -----------------------------------------------------------------------*/
-
-bool PurchaseUpgrade(UpgradeSlot slot)
+bool CanAfford(const ProgressionState *state, int cost)
 {
-    switch (slot) {
-        case UPGRADE_WIND_RESISTANCE:
-        case UPGRADE_WATERPROOFING:
-        case UPGRADE_SHOCK_ABSORPTION:
-        case UPGRADE_GRIP:
-            return PurchaseSuitUpgrade();
+    return state->currency >= cost;
+}
 
-        case UPGRADE_ANCHOR_COUNT:
-            return PurchaseAnchorUpgrade();
+CurrentBonuses GetCurrentBonuses(const ProgressionState *state)
+{
+    CurrentBonuses b;
+    memset(&b, 0, sizeof(b));
 
-        case UPGRADE_STAMINA: {
-            int level = prog.pub.upgrade_levels[UPGRADE_STAMINA];
-            if (level >= MAX_UPGRADE_LEVEL) return false;
-            int cost = generic_costs[level];
-            if (!CanAfford(cost)) return false;
-            prog.pub.currency -= cost;
-            prog.pub.upgrade_levels[UPGRADE_STAMINA]++;
-            return true;
-        }
+    SuitUpgrade   su = GetSuitUpgrade(state->suit_level);
+    AnchorUpgrade au = GetAnchorUpgrade(state->anchor_level);
 
-        default:
-            return false;
+    b.wind_resistance  = su.wind_resistance_bonus;
+    b.waterproof       = su.waterproof_bonus;
+    b.shock_absorption = su.shock_absorption_bonus;
+    b.grip             = su.grip_bonus;
+
+    b.deploy_speed  = au.deploy_speed_bonus;
+    b.tether_length = au.tether_length_bonus;
+    b.max_anchors   = au.max_anchor_bonus;
+    b.retract_speed = au.retract_speed_bonus;
+
+    b.has_wind_shield  = state->tools_owned[TOOL_WIND_SHIELD];
+    b.has_temp_cover   = state->tools_owned[TOOL_TEMP_COVER];
+    b.has_wind_meter   = state->tools_owned[TOOL_WIND_METER];
+    b.has_storm_radar  = state->tools_owned[TOOL_STORM_RADAR];
+
+    return b;
+}
+
+MovementUpgrade GetMovementUpgrade(MovementUpgradeType type, int level)
+{
+    MovementUpgrade empty = {0.0f, 0};
+    if (level < 0) level = 0;
+    if (level > 10) level = 10;
+    
+    switch (type) {
+        case MOVE_SPEED: return speed_upgrades[level];
+        case MOVE_JUMP:  return jump_upgrades[level];
+        default:         return empty;
     }
 }
 
-/* -----------------------------------------------------------------------
- * GetUpgradeCost
- * -----------------------------------------------------------------------*/
-
-int GetUpgradeCost(UpgradeSlot slot)
+bool PurchaseMovementUpgrade(ProgressionState *state, MovementUpgradeType type)
 {
-    switch (slot) {
-        case UPGRADE_WIND_RESISTANCE:
-        case UPGRADE_WATERPROOFING:
-        case UPGRADE_SHOCK_ABSORPTION:
-        case UPGRADE_GRIP: {
-            int next = prog.suit_level + 1;
-            if (next > MAX_SUIT_LEVEL) return -1;
-            return suit_upgrades[next].cost;
-        }
-
-        case UPGRADE_ANCHOR_COUNT: {
-            int next = prog.anchor_level + 1;
-            if (next > MAX_ANCHOR_LEVEL) return -1;
-            return anchor_upgrades[next].cost;
-        }
-
-        case UPGRADE_STAMINA: {
-            int level = prog.pub.upgrade_levels[UPGRADE_STAMINA];
-            if (level >= MAX_UPGRADE_LEVEL) return -1;
-            return generic_costs[level];
-        }
-
-        default:
-            return -1;
-    }
+    if (type < 0 || type >= MOVE_MAX) return false;
+    
+    int current_level = state->move_levels[type];
+    if (current_level >= 10) return false;
+    
+    int next_level = current_level + 1;
+    MovementUpgrade upg = GetMovementUpgrade(type, next_level);
+    
+    if (state->currency < upg.cost) return false;
+    
+    state->currency -= upg.cost;
+    state->move_levels[type] = next_level;
+    return true;
 }
 
-/* -----------------------------------------------------------------------
- * GetUpgradeLevel / GetCourierRank
- * -----------------------------------------------------------------------*/
-
-int GetUpgradeLevel(UpgradeSlot slot)
+float GetMovementBonus(const ProgressionState *state, MovementUpgradeType type)
 {
-    if (slot < 0 || slot >= UPGRADE_COUNT) return 0;
-    return prog.pub.upgrade_levels[slot];
-}
-
-int GetCourierRank(void)
-{
-    return prog.pub.courier_rank;
-}
-
-/* -----------------------------------------------------------------------
- * RecordMissionComplete
- * -----------------------------------------------------------------------*/
-
-void RecordMissionComplete(void)
-{
-    prog.pub.missions_completed++;
-
-    /* Rank up every 5 completed missions */
-    prog.pub.courier_rank = 1 + prog.pub.missions_completed / 5;
-}
-
-/* -----------------------------------------------------------------------
- * GetCurrentBonuses - aggregate bonuses from current suit tier
- *
- * Returns the four suit stats that should be applied to the player
- * via SetPlayerUpgrades().
- * -----------------------------------------------------------------------*/
-
-void GetCurrentBonuses(float *out_wind_res, float *out_waterproof,
-                       float *out_shock, float *out_grip)
-{
-    const SuitTier *tier = &suit_upgrades[prog.suit_level];
-    if (out_wind_res)  *out_wind_res  = tier->wind_res;
-    if (out_waterproof)*out_waterproof = tier->waterproof;
-    if (out_shock)     *out_shock      = tier->shock;
-    if (out_grip)      *out_grip       = tier->grip;
-}
-
-/* -----------------------------------------------------------------------
- * GetAnchorBonuses - aggregate bonuses from current anchor tier
- * -----------------------------------------------------------------------*/
-
-void GetAnchorBonuses(float *out_deploy_speed, float *out_tether_length,
-                      int *out_extra_anchors, float *out_retract_speed)
-{
-    const AnchorTier *tier = &anchor_upgrades[prog.anchor_level];
-    if (out_deploy_speed)  *out_deploy_speed  = tier->deploy_speed;
-    if (out_tether_length) *out_tether_length = tier->tether_length;
-    if (out_extra_anchors) *out_extra_anchors = tier->extra_anchors;
-    if (out_retract_speed) *out_retract_speed = tier->retract_speed;
-}
-
-/* -----------------------------------------------------------------------
- * Tool queries
- * -----------------------------------------------------------------------*/
-
-bool HasTool(int tool_index)
-{
-    if (tool_index < 0 || tool_index >= TOOL_COUNT) return false;
-    return prog.tools_owned[tool_index];
-}
-
-bool BuyTool(int tool_index)
-{
-    if (tool_index < 0 || tool_index >= TOOL_COUNT) return false;
-    return PurchaseTool((ToolType)tool_index);
-}
-
-int GetToolCost(int tool_index)
-{
-    if (tool_index < 0 || tool_index >= TOOL_COUNT) return -1;
-    return tool_defs[tool_index].cost;
-}
-
-const char *GetToolName(int tool_index)
-{
-    if (tool_index < 0 || tool_index >= TOOL_COUNT) return "Unknown";
-    return tool_defs[tool_index].name;
-}
-
-int GetToolCount(void)
-{
-    return TOOL_COUNT;
-}
-
-int GetSuitLevel(void)
-{
-    return prog.suit_level;
-}
-
-int GetAnchorUpgradeLevel(void)
-{
-    return prog.anchor_level;
+    if (type < 0 || type >= MOVE_MAX) return 0.0f;
+    int level = state->move_levels[type];
+    return GetMovementUpgrade(type, level).bonus;
 }

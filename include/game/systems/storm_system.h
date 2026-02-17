@@ -36,12 +36,21 @@ typedef struct StormState {
     /* Lightning */
     float       lightning_timer;            /* Countdown to next strike          */
     bool        lightning_active;           /* True while a flash is playing     */
-    float       next_lightning_time;        /* Scheduled time of next strike     */
+    float       next_lightning_time;      /* Scheduled time of next strike     */
 
     /* Environmental effects */
     float       debris_spawn_rate;          /* Debris pieces per second          */
-    float       rain_intensity;             /* Rain particle density (0 - 1)     */
+    float       rain_intensity;             /* Rain particle density (0 - 1)      */
     float       fog_density;               /* Volumetric fog opacity (0 - 1)    */
+    
+    /* Closing storm zone (for timed missions) */
+    bool        closing_storm_active;       /* Is the closing storm active       */
+    Vector3     closing_storm_center;      /* Center of the closing storm       */
+    float       closing_storm_radius;       /* Current radius of safe zone       */
+    float       closing_storm_max_radius;   /* Starting radius                  */
+    float       closing_storm_min_radius;   /* Minimum radius (delivery point)   */
+    float       closing_storm_duration;     /* Total time for storm to close     */
+    float       closing_storm_timer;       /* Time elapsed                     */
 } StormState;
 
 /*---------------------------------------------------------------------------
@@ -81,3 +90,36 @@ void TriggerLightning(void);
  * @param level  Difficulty from 1 (easy) to 5 (extreme).
  */
 void SetStormDifficulty(int level);
+
+/**
+ * Activate the closing storm zone for timed missions.
+ *
+ * @param center    Center position (delivery point)
+ * @param max_radius  Starting radius
+ * @param min_radius  Minimum radius (delivery point area)
+ * @param duration   Time in seconds for storm to close
+ */
+void ActivateClosingStorm(Vector3 center, float max_radius, float min_radius, float duration);
+
+/**
+ * Deactivate the closing storm.
+ */
+void DeactivateClosingStorm(void);
+
+/**
+ * Get the current closing storm radius.
+ */
+float GetClosingStormRadius(void);
+
+/**
+ * Check if a position is outside the closing storm zone.
+ *
+ * @param position  World position to check
+ * @return         True if outside the safe zone
+ */
+bool IsOutsideClosingStorm(Vector3 position);
+
+/**
+ * Check if closing storm is currently active.
+ */
+bool IsClosingStormActive(void);

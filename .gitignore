@@ -1,17 +1,45 @@
+# Build output
 build/
 *.obj
 *.exe
 *.pdb
+*.lib
+*.a
+*.o
+*.d
+
+# IDE / Editor
 .vs/
-CMakeFiles/
-CMakeCache.txt
-cmake_install.cmake
+.vscode/
 *.user
 *.suo
 *.sln.docstates
+*.swp
+*.swo
+*~
+.idea/
+
+# CMake
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CMakeSettings.json
+
+# Visual Studio
 x64/
 Debug/
 Release/
 out/
+*.vcxproj.user
+
+# OS files
+Thumbs.db
+.DS_Store
 nul
+
+# Claude Code config
+.claude/
+
+# Temp / misc
 Temp.txt
+*.log

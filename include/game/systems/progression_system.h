@@ -13,9 +13,19 @@
  * Constants
  *---------------------------------------------------------------------------*/
 
-#define PROGRESSION_MAX_SUIT_LEVEL    4
-#define PROGRESSION_MAX_ANCHOR_LEVEL  4
+#define PROGRESSION_MAX_SUIT_LEVEL    10
+#define PROGRESSION_MAX_ANCHOR_LEVEL 4
 #define PROGRESSION_TOOL_COUNT        4
+
+/*---------------------------------------------------------------------------
+ * Movement Upgrade Types
+ *---------------------------------------------------------------------------*/
+
+typedef enum MovementUpgradeType {
+    MOVE_SPEED,
+    MOVE_JUMP,
+    MOVE_MAX
+} MovementUpgradeType;
 
 /*---------------------------------------------------------------------------
  * Upgrade Category
@@ -90,12 +100,22 @@ typedef struct CurrentBonuses {
 } CurrentBonuses;
 
 /*---------------------------------------------------------------------------
+ * Movement Upgrade
+ *---------------------------------------------------------------------------*/
+
+typedef struct MovementUpgrade {
+    float   bonus;     /* Stat multiplier (e.g., 1.0 = +100%) */
+    int     cost;      /* Price for this tier */
+} MovementUpgrade;
+
+/*---------------------------------------------------------------------------
  * Progression State
  *---------------------------------------------------------------------------*/
 
 typedef struct ProgressionState {
     int     suit_level;                         /* 0 .. PROGRESSION_MAX_SUIT_LEVEL   */
     int     anchor_level;                       /* 0 .. PROGRESSION_MAX_ANCHOR_LEVEL */
+    int     move_levels[MOVE_MAX];              /* Movement upgrade levels           */
     bool    tools_owned[PROGRESSION_TOOL_COUNT]; /* Indexed by ToolType              */
     int     currency;
     int     reputation;
@@ -166,3 +186,18 @@ bool CanAfford(const ProgressionState *state, int cost);
  * @return       Snapshot of all active bonuses.
  */
 CurrentBonuses GetCurrentBonuses(const ProgressionState *state);
+
+/**
+ * Get movement upgrade info for a specific type and level.
+ */
+MovementUpgrade GetMovementUpgrade(MovementUpgradeType type, int level);
+
+/**
+ * Purchase movement upgrade if affordable.
+ */
+bool PurchaseMovementUpgrade(ProgressionState *state, MovementUpgradeType type);
+
+/**
+ * Get current movement bonus for a type.
+ */
+float GetMovementBonus(const ProgressionState *state, MovementUpgradeType type);

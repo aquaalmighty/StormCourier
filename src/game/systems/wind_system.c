@@ -37,17 +37,17 @@ void InitWind(void)
 
     /* Default wind direction: (1, 0, 0.5) normalised */
     wind_state.direction = Vector3Normalize((Vector3){ 1.0f, 0.0f, 0.5f });
-    wind_state.base_strength     = 20.0f;
-    wind_state.current_strength  = 20.0f;
+    wind_state.base_strength     = 0.0f;
+    wind_state.current_strength  = 0.0f;
 
-    /* Gust defaults */
-    wind_state.gust_timer              = 5.0f;
-    wind_state.gust_duration           = 2.0f;
-    wind_state.gust_cooldown           = 4.0f;
-    wind_state.gust_strength_multiplier = 1.8f;
+    /* Gust defaults - disabled for player comfort */
+    wind_state.gust_timer              = 99999.0f;
+    wind_state.gust_duration           = 0.0f;
+    wind_state.gust_cooldown           = 99999.0f;
+    wind_state.gust_strength_multiplier = 1.0f;
 
-    /* Turbulence */
-    wind_state.turbulence_intensity = 0.15f;
+    /* Turbulence - reduced */
+    wind_state.turbulence_intensity = 0.0f;
 
     accumulated_time  = 0.0f;
     gust_in_progress  = false;

@@ -9,6 +9,7 @@
 
 #include "game/systems/hazard_system.h"
 #include "game/systems/storm_system.h"
+#include "game/systems/wind_system.h"
 #include "raymath.h"
 #include <math.h>
 #include <string.h>

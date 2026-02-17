@@ -48,6 +48,7 @@ typedef struct Player {
     float       move_speed;
     float       sprint_multiplier;
     float       crouch_multiplier;
+    float       jump_force;
 
     /* Dimensions */
     float       height;

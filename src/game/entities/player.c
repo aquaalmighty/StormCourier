@@ -34,8 +34,8 @@
 #define STUMBLE_DURATION_MAX 2.0f
 #define STUMBLE_RECOVER_THRESHOLD 15.0f
 #define WIND_HEADWIND_THRESHOLD  60.0f
-#define WIND_HEADWIND_FACTOR     0.4f
-#define WIND_TAILWIND_BONUS      0.2f
+#define WIND_HEADWIND_FACTOR     1.0f
+#define WIND_TAILWIND_BONUS      0.0f
 #define WIND_STRONG_THRESHOLD    30.0f
 #define CROUCH_WIND_REDUCTION    0.4f
 #define SLIDE_WIND_REDUCTION     0.6f
@@ -105,6 +105,79 @@ static bool MapCollision(Vector3 pos, Vector3 half_extents)
         return CheckMapCollision(g_current_map, pos, half_extents);
     }
     return false;
+}
+
+/** Find building collision and return wall normal (for sliding). 
+    Returns true if collision found, fills normal and penetration. */
+static bool FindBuildingCollision(Vector3 pos, Vector3 half_extents, Vector3 *normal, float *penetration)
+{
+    if (!g_current_map) return false;
+    
+    for (int i = 0; i < g_current_map->building_count; i++) {
+        MapBuilding *b = &g_current_map->buildings[i];
+        
+        /* Building AABB */
+        float b_min_x = b->position.x - b->size.x * 0.5f;
+        float b_max_x = b->position.x + b->size.x * 0.5f;
+        float b_min_z = b->position.z - b->size.z * 0.5f;
+        float b_max_z = b->position.z + b->size.z * 0.5f;
+        
+        /* Player AABB */
+        float p_min_x = pos.x - half_extents.x;
+        float p_max_x = pos.x + half_extents.x;
+        float p_min_z = pos.z - half_extents.z;
+        float p_max_z = pos.z + half_extents.z;
+        
+        /* Check overlap on X and Z */
+        if (p_max_x > b_min_x && p_min_x < b_max_x &&
+            p_max_z > b_min_z && p_min_z < b_max_z) {
+            
+            /* Calculate penetration on each axis */
+            float overlap_x = (b_max_x - b_min_x) * 0.5f + half_extents.x - fabsf(pos.x - b->position.x);
+            float overlap_z = (b_max_z - b_min_z) * 0.5f + half_extents.z - fabsf(pos.z - b->position.z);
+            
+            /* Determine which axis has smaller penetration - that's the collision axis */
+            if (overlap_x < overlap_z) {
+                /* Collision on X axis */
+                *penetration = overlap_x;
+                if (pos.x < b->position.x) {
+                    *normal = (Vector3){-1.0f, 0.0f, 0.0f};  /* Hit from left */
+                } else {
+                    *normal = (Vector3){1.0f, 0.0f, 0.0f};   /* Hit from right */
+                }
+            } else {
+                /* Collision on Z axis */
+                *penetration = overlap_z;
+                if (pos.z < b->position.z) {
+                    *normal = (Vector3){0.0f, 0.0f, -1.0f};  /* Hit from front */
+                } else {
+                    *normal = (Vector3){0.0f, 0.0f, 1.0f};   /* Hit from back */
+                }
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Clip velocity - remove component pointing into wall (Half-Life style) */
+static Vector3 ClipVelocity(Vector3 vel, Vector3 normal)
+{
+    float backoff = vel.x * normal.x + vel.z * normal.z;
+    
+    /* If moving away from wall, don't clip */
+    if (backoff > 0.0f) {
+        return vel;
+    }
+    
+    backoff *= 1.0f;  /* overbounce - 1.0 for pure sliding */
+    
+    Vector3 result;
+    result.x = vel.x - normal.x * backoff;
+    result.y = vel.y;
+    result.z = vel.z - normal.z * backoff;
+    
+    return result;
 }
 
 /** Update the bounding box based on player position and current height. */
@@ -222,12 +295,8 @@ static void HandleIdleRunSprint(Player *player, float dt, InputState *input, Vec
     player->velocity.x = move_dir.x * speed;
     player->velocity.z = move_dir.z * speed;
 
-    /* ---- Wind push (reduced by resistance and stance) ---- */
-    float drag_factor = GetWindDragReduction(player);
-    float resist = 1.0f - player->wind_resistance;
-    Vector3 wind_push = Vector3Scale(wind, resist * drag_factor * dt);
-    player->velocity.x += wind_push.x;
-    player->velocity.z += wind_push.z;
+    /* ---- Wind push (disabled) ---- */
+    /* Wind push removed - player is immune to wind */
 
     /* ---- Look / yaw ---- */
     player->rotation += input->look_direction.x;
@@ -459,6 +528,7 @@ Player InitPlayer(void)
     p.move_speed        = 5.0f;
     p.sprint_multiplier = 1.8f;
     p.crouch_multiplier = 0.5f;
+    p.jump_force        = 8.0f;
 
     p.height            = 1.8f;
     p.crouch_height     = 0.9f;
@@ -467,7 +537,7 @@ Player InitPlayer(void)
     p.on_slope          = false;
     p.slope_normal      = (Vector3){ 0.0f, 1.0f, 0.0f };
 
-    p.wind_resistance   = 0.5f;
+    p.wind_resistance   = 1.0f;
     p.waterproof        = 0.5f;
     p.shock_absorption  = 0.5f;
     p.grip              = 0.5f;
@@ -553,18 +623,22 @@ void UpdatePlayer(Player *player, float dt, InputState *input, Vector3 wind)
         player->grounded = false;
     }
 
-    /*--- Map collision (horizontal push-out) ---*/
+    /*--- Map collision (ClipVelocity sliding - Half-Life style) ---*/
     float current_h = GetCurrentHeight(player);
     Vector3 half = { PLAYER_RADIUS, current_h * 0.5f, PLAYER_RADIUS };
-    Vector3 check_center = player->position;
-    check_center.y += current_h * 0.5f;
-
-    if (MapCollision(check_center, half)) {
-        /* Simple push-back: revert horizontal movement this frame */
-        player->position.x -= player->velocity.x * dt;
-        player->position.z -= player->velocity.z * dt;
-        player->velocity.x = 0.0f;
-        player->velocity.z = 0.0f;
+    Vector3 check_pos = player->position;
+    check_pos.y += current_h * 0.5f;
+    
+    Vector3 wall_normal;
+    float penetration;
+    
+    if (FindBuildingCollision(check_pos, half, &wall_normal, &penetration)) {
+        /* Apply ClipVelocity to slide along wall */
+        player->velocity = ClipVelocity(player->velocity, wall_normal);
+        
+        /* Push player out of building */
+        player->position.x += wall_normal.x * penetration;
+        player->position.z += wall_normal.z * penetration;
     }
 
     /*--- Stumble trigger from stamina system ---*/
@@ -588,7 +662,7 @@ void PlayerJump(Player *player)
     if (!player) return;
     if (!player->grounded) return;
 
-    player->velocity.y = JUMP_FORCE;
+    player->velocity.y = player->jump_force;
     player->grounded   = false;
 }
 

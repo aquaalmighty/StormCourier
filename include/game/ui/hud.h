@@ -37,6 +37,12 @@ typedef struct HudState {
     float   payout_multiplier;         /* Current live payout multiplier     */
     int     storm_phase_display;       /* Active storm escalation phase      */
 
+    /* Mission objectives - NEW */
+    bool    mission_active;            /* Is a mission currently active     */
+    int     mission_type;              /* Type of current mission           */
+    char    mission_objective[64];     /* Current objective text            */
+    float   mission_progress;           /* 0-1 progress toward goal        */
+
     /* Notifications */
     char    notification_text[HUD_NOTIFICATION_MAX_LEN];
     float   notification_timer;        /* Seconds remaining for the notice   */

@@ -1,0 +1,4 @@
+/* Windows resource file for Storm Courier */
+#include "winuser.h"
+
+IDI_ICON1 ICON "StormCourier.ico"
